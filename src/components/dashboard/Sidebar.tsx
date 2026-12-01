@@ -5,6 +5,7 @@ import {
   FileText,
   GitMerge,
   LayoutDashboard,
+  Radio,
   Settings,
   Upload,
 } from "lucide-react";
@@ -17,6 +18,7 @@ interface SidebarProps {
 
 const mainNavItems = [
   { id: "overview", label: "Dashboard", icon: LayoutDashboard },
+  { id: "live", label: "Live Stream", icon: Radio },
   { id: "anomalies", label: "Threat Alerts", icon: Brain },
   { id: "upload", label: "Import Data", icon: Upload },
   { id: "system", label: "How It Works", icon: Activity },

@@ -10,7 +10,7 @@ const LEVEL_RE = /\b(INFO|WARN|WARNING|ERROR|DEBUG|TRACE|FATAL|CRITICAL)\b/i;
 const NUMBER_RE = /\b\d+(\.\d+)?\b/g;
 const IP_RE = /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g;
 const HEX_RE = /\b0x[0-9a-fA-F]+\b/g;
-const PATH_RE = /\/[\w./\-]+/g;
+const PATH_RE = /\/[\w./-]+/g;
 
 function normalizeLevel(raw: string): LogEntry['level'] {
   const upper = raw.toUpperCase();
@@ -76,7 +76,7 @@ export function parseLogFile(content: string): LogEntry[] {
     if (tsMatch) message = message.slice(tsMatch[0].length);
     if (lvlMatch) message = message.replace(lvlMatch[0], '').trim();
     
-    message = message.replace(/^[\s\-:|\[\]]+/, '').trim();
+    message = message.replace(/^[\s:|[\]-]+/, '').trim();
 
     const { template, params } = extractTemplate(message);
     const component = guessComponent(message);

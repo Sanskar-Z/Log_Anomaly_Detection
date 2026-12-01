@@ -1,7 +1,9 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
+import { toast } from "sonner";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { OverviewTab } from "@/components/dashboard/OverviewTab";
 import { LogViewer } from "@/components/dashboard/LogViewer";
+import { LiveLogStream } from "@/components/dashboard/LiveLogStream";
 import { PipelineView } from "@/components/dashboard/PipelineView";
 import { AnomalyDetection } from "@/components/dashboard/AnomalyDetection";
 import { FeatureTable } from "@/components/dashboard/FeatureTable";
@@ -9,15 +11,17 @@ import { FileUpload } from "@/components/dashboard/FileUpload";
 import { DatasetBrowser } from "@/components/dashboard/DatasetBrowser";
 import { SystemMetrics } from "@/components/dashboard/SystemMetrics";
 import { PipelineResult } from "@/lib/logParser";
+import { useLogStream } from "@/hooks/useLogStream";
 import {
+  apiLogToLogEntry,
   fetchLogs,
   fetchStats,
   fetchRecentAnomalies,
   fetchFeatures,
   fetchDatasets,
   ingestLogs,
+  postStreamLines,
   checkBackend,
-  type ApiLogEntry,
   type StatsResponse,
   type RecentAnomaly,
   type DatasetInventory,
@@ -25,26 +29,8 @@ import {
 import { LogEntry, AnomalyPoint, FeatureVector } from "@/types/dataTypes";
 import { Clock, Database, Cpu } from "lucide-react";
 
-function apiLogToLogEntry(api: ApiLogEntry, i: number): LogEntry {
-  const level = (api.log_level?.toUpperCase() || "INFO") as LogEntry["level"];
-  const validLevels: LogEntry["level"][] = ["INFO", "WARN", "ERROR", "DEBUG"];
-  const lvl = validLevels.includes(level) ? level : "INFO";
-  return {
-    id: api.id ?? `api-${i}`,
-    timestamp: api.timestamp ?? "",
-    level: lvl,
-    raw: api.message ?? api.raw ?? "",
-    template: api.template ?? api.message ?? "",
-    params: api.params ?? [],
-    component: api.service ?? api.component ?? "System",
-    prediction: api.prediction as "Normal" | "Anomaly" | undefined,
-    confidence: api.confidence,
-    source: api.source,
-    detection_reason: api.detection_reason,
-  };
-}
-
 function apiAnomalyToPoint(a: RecentAnomaly, i: number): AnomalyPoint {
+  const errCount = a.errorCount ?? 0;
   return {
     time: a.timestamp ?? `#${i + 1}`,
     anomalyScore: a.confidence ?? 0,
@@ -55,11 +41,11 @@ function apiAnomalyToPoint(a: RecentAnomaly, i: number): AnomalyPoint {
     detection_reason: a.detection_reason,
     service: a.service,
     log_level: a.log_level,
-    errorCount: (a as any).errorCount ?? 0,
-    avgResponseTime: (a as any).avgResponseTime ?? 200,
-    uniqueTemplates: (a as any).uniqueTemplates ?? 1,
+    errorCount: errCount,
+    avgResponseTime: a.avgResponseTime,
+    uniqueTemplates: a.uniqueTemplates ?? 1,
     isolationForest: a.prediction === "Anomaly" ? "anomaly" : "normal",
-    statistical: (a as any).errorCount > 5 ? "anomaly" : "normal",
+    statistical: errCount > 5 ? "anomaly" : "normal",
   };
 }
 
@@ -77,29 +63,53 @@ const Index = () => {
   const [backendAnomalies, setBackendAnomalies] = useState<AnomalyPoint[]>([]);
   const [backendFeatures, setBackendFeatures] = useState<FeatureVector[]>([]);
   const [backendLoading, setBackendLoading] = useState(false);
-  const [liveRefresh, setLiveRefresh] = useState(false);
-  const [datasetInventory, setDatasetInventory] = useState<DatasetInventory | null>(null);
+  const [liveRefresh, setLiveRefresh] = useState(true);
+  const [datasetInventory, setDatasetInventory] =
+    useState<DatasetInventory | null>(null);
+
+  const lastToastAtRef = useRef(0);
+
+  const handleHighConfidenceAnomaly = useCallback((entry: LogEntry) => {
+    const now = Date.now();
+    if (now - lastToastAtRef.current < 5000) return;
+    lastToastAtRef.current = now;
+    const detail = entry.detection_reason || entry.raw;
+    toast.error(`Threat detected (${entry.source ?? "ML"})`, {
+      description: `${entry.component}: ${detail}`.slice(0, 140),
+    });
+  }, []);
+
+  const stream = useLogStream({
+    enabled: backendAvailable && liveRefresh && dataSource === "backend",
+    initialEntries: backendLogs,
+    onHighConfidenceAnomaly: handleHighConfidenceAnomaly,
+  });
 
   const refetchBackend = useCallback(async () => {
     setBackendLoading(true);
     try {
-      const [logsRes, statsRes, anomaliesRes, featuresRes] = await Promise.all([
-        fetchLogs(),
-        fetchStats(),
-        fetchRecentAnomalies(),
-        fetchFeatures(),
-      ]);
-      setBackendLogs((logsRes.logs ?? []).map(apiLogToLogEntry));
-      setBackendStats(statsRes);
-      setBackendAnomalies(
-        (anomaliesRes.anomalies ?? []).map(apiAnomalyToPoint),
-      );
-      setBackendFeatures(featuresRes.features ?? []);
-    } catch {
-      setBackendLogs([]);
-      setBackendStats(null);
-      setBackendAnomalies([]);
-      setBackendFeatures([]);
+      const [logsResult, statsResult, anomaliesResult, featuresResult] =
+        await Promise.allSettled([
+          fetchLogs(),
+          fetchStats(),
+          fetchRecentAnomalies(),
+          fetchFeatures(),
+        ]);
+
+      if (logsResult.status === "fulfilled") {
+        setBackendLogs((logsResult.value.logs ?? []).map(apiLogToLogEntry));
+      }
+      if (statsResult.status === "fulfilled") {
+        setBackendStats(statsResult.value);
+      }
+      if (anomaliesResult.status === "fulfilled") {
+        setBackendAnomalies(
+          (anomaliesResult.value.anomalies ?? []).map(apiAnomalyToPoint),
+        );
+      }
+      if (featuresResult.status === "fulfilled") {
+        setBackendFeatures(featuresResult.value.features ?? []);
+      }
     } finally {
       setBackendLoading(false);
     }
@@ -107,16 +117,34 @@ const Index = () => {
 
   useEffect(() => {
     if (!liveRefresh || !backendAvailable || dataSource !== "backend") return;
-    const id = setInterval(refetchBackend, 5000);
+    const refreshAggregates = async () => {
+      const [anomaliesResult, featuresResult] = await Promise.allSettled([
+        fetchRecentAnomalies(),
+        fetchFeatures(),
+      ]);
+      if (anomaliesResult.status === "fulfilled") {
+        setBackendAnomalies(
+          (anomaliesResult.value.anomalies ?? []).map(apiAnomalyToPoint),
+        );
+      }
+      if (featuresResult.status === "fulfilled") {
+        setBackendFeatures(featuresResult.value.features ?? []);
+      }
+    };
+    const id = setInterval(() => {
+      void refreshAggregates();
+    }, 10_000);
     return () => clearInterval(id);
-  }, [liveRefresh, backendAvailable, dataSource, refetchBackend]);
+  }, [liveRefresh, backendAvailable, dataSource]);
 
   useEffect(() => {
     checkBackend().then((ok) => {
       setBackendAvailable(ok);
       if (ok) {
         refetchBackend().then(() => setDataSource("backend"));
-        fetchDatasets().then(setDatasetInventory).catch(() => setDatasetInventory(null));
+        fetchDatasets()
+          .then(setDatasetInventory)
+          .catch(() => setDatasetInventory(null));
       }
     });
   }, [refetchBackend]);
@@ -134,9 +162,20 @@ const Index = () => {
         await refetchBackend();
         setDataSource("backend");
       } catch {
+        // Keep existing backend state on ingest error
       }
     },
     [backendAvailable, refetchBackend],
+  );
+
+  const handleSendTestLines = useCallback(
+    async (lines: string[]) => {
+      await postStreamLines(lines);
+      if (!liveRefresh) {
+        await refetchBackend();
+      }
+    },
+    [liveRefresh, refetchBackend],
   );
 
   const handleClearSystem = useCallback(() => {
@@ -145,7 +184,11 @@ const Index = () => {
   }, []);
 
   const logs =
-    dataSource === "backend" ? backendLogs : (uploadedResult?.logs ?? []);
+    dataSource === "backend"
+      ? liveRefresh
+        ? stream.entries
+        : backendLogs
+      : (uploadedResult?.logs ?? []);
   const timeSeriesData =
     dataSource === "backend"
       ? backendAnomalies
@@ -154,10 +197,16 @@ const Index = () => {
     dataSource === "backend"
       ? backendFeatures
       : (uploadedResult?.features ?? []);
-  const apiStats = dataSource === "backend" ? backendStats : null;
+  const apiStats =
+    dataSource === "backend"
+      ? liveRefresh
+        ? (stream.stats ?? backendStats)
+        : backendStats
+      : null;
 
   const tabTitles: Record<string, string> = {
     overview: "Dashboard",
+    live: "Live Stream",
     anomalies: "Threat Alerts",
     upload: "Import Data",
     system: "How It Works",
@@ -208,14 +257,26 @@ const Index = () => {
             </div>
             {backendAvailable && dataSource === "backend" && (
               <button
-                onClick={() => setLiveRefresh(!liveRefresh)}
+                onClick={() => setLiveRefresh((prev) => !prev)}
                 className={`px-3 py-1.5 rounded text-xs font-medium transition-all ${
                   liveRefresh
-                    ? "bg-primary/20 text-primary"
+                    ? stream.status === "live"
+                      ? "bg-success/20 text-success"
+                      : stream.status === "reconnecting"
+                        ? "bg-accent/20 text-accent"
+                        : "bg-primary/20 text-primary"
                     : "bg-secondary text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {liveRefresh ? "● Live" : "○ Live"}
+                {liveRefresh
+                  ? stream.status === "live"
+                    ? "● Live"
+                    : stream.status === "reconnecting"
+                      ? "● Reconnecting"
+                      : stream.isPollingFallback
+                        ? "● Polling"
+                        : "● Live"
+                  : "○ Live"}
               </button>
             )}
             <div className="flex items-center gap-2 text-xs text-success">
@@ -253,6 +314,26 @@ const Index = () => {
               logs={logs}
               timeSeriesData={timeSeriesData}
               apiStats={apiStats}
+            />
+          )}
+          {activeTab === "live" && (
+            <LiveLogStream
+              status={
+                dataSource === "backend" && liveRefresh
+                  ? stream.status
+                  : "offline"
+              }
+              entries={dataSource === "backend" ? stream.entries : []}
+              linesPerSec={stream.linesPerSec}
+              droppedCount={stream.droppedCount}
+              modelLoaded={stream.modelLoaded}
+              pausedNewCount={stream.pausedNewCount}
+              isPollingFallback={stream.isPollingFallback}
+              backendAvailable={backendAvailable}
+              onPause={stream.pause}
+              onResume={stream.resume}
+              onClear={stream.clear}
+              onSendTestLines={handleSendTestLines}
             />
           )}
           {activeTab === "system" && <SystemMetrics />}

@@ -1,5 +1,6 @@
 export interface LogEntry {
   id: string;
+  seq?: number;
   timestamp: string;
   level: 'INFO' | 'WARN' | 'ERROR' | 'DEBUG';
   raw: string;
@@ -11,6 +12,7 @@ export interface LogEntry {
   confidence?: number;
   source?: string;
   detection_reason?: string;
+  rule_triggered?: boolean;
 }
 
 export interface AnomalyPoint {
@@ -36,7 +38,14 @@ export interface FeatureVector {
   errorCount: number;
   warnCount: number;
   uniqueTemplates: number;
-  avgResponseTime: number;
+  avgResponseTime?: number;
   eventFrequency: number;
   stdDeviation: number;
 }
+
+export type StreamConnectionStatus =
+  | 'connecting'
+  | 'live'
+  | 'reconnecting'
+  | 'paused'
+  | 'offline';

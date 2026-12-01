@@ -239,20 +239,26 @@ export function OverviewTab({
               System Response Time
             </h3>
             <p className="text-xs text-muted-foreground">
-              How fast the system responds to requests
+              Measured latency (ms) extracted from logs when available
             </p>
           </div>
           <div className="mb-4 bg-primary/10 border border-primary/20 rounded-lg p-3 text-xs">
             <div className="font-semibold text-primary mb-1">What This Shows</div>
-            <div className="text-muted-foreground">This chart shows response time in milliseconds. Lower values mean faster performance. High values may indicate system slowdowns.</div>
+            <div className="text-muted-foreground">This chart plots measured response time in milliseconds from log lines that report latency values.</div>
           </div>
-          <div className="h-[250px]">
-            <AnomalyChart
-              data={timeSeriesData}
-              metric="avgResponseTime"
-              title=""
-            />
-          </div>
+          {timeSeriesData.some((point) => point.avgResponseTime != null) ? (
+            <div className="h-[250px]">
+              <AnomalyChart
+                data={timeSeriesData}
+                metric="avgResponseTime"
+                title=""
+              />
+            </div>
+          ) : (
+            <div className="h-[250px] flex items-center justify-center rounded-lg border border-dashed border-border text-xs text-muted-foreground text-center px-4">
+              No response time (ms) metrics found in the current logs.
+            </div>
+          )}
         </div>
       </div>
 
