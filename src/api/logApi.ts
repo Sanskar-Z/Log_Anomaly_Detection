@@ -1,14 +1,15 @@
 /**
  * API client for Log Anomaly Detection backend.
- * Uses fetch to communicate with FastAPI backend.
+ * Uses fetch and EventSource to communicate with FastAPI backend.
  */
 
-import { FeatureVector } from '@/types/dataTypes';
+import { FeatureVector, LogEntry } from '@/types/dataTypes';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 export interface ApiLogEntry {
   id?: string;
+  seq?: number;
   timestamp: string;
   service: string;
   log_level: string;
@@ -18,6 +19,7 @@ export interface ApiLogEntry {
   confidence?: number;
   source?: string;
   detection_reason?: string;
+  rule_triggered?: boolean;
   component?: string;
   template?: string;
   params?: string[];
@@ -28,6 +30,34 @@ export interface StatsResponse {
   anomaly_count: number;
   normal_count: number;
   anomaly_percentage: number;
+  lines_per_sec?: number;
+}
+
+export interface StreamStatsEvent extends StatsResponse {
+  dropped?: number;
+  model_loaded?: boolean;
+}
+
+export interface StreamSourceInfo {
+  path: string;
+  name: string;
+  running: boolean;
+}
+
+export interface StreamServerStatus {
+  connected_clients: number;
+  buffer_size: number;
+  buffer_capacity?: number;
+  lines_per_sec: number;
+  dropped: number;
+  model_loaded: boolean;
+  mode?: 'hybrid' | 'rules_only';
+  sources: StreamSourceInfo[];
+}
+
+export interface StreamIngestResponse {
+  accepted: number;
+  anomalies: number;
 }
 
 export interface AnalyzeResponse {
@@ -46,6 +76,9 @@ export interface RecentAnomaly {
   detection_reason?: string;
   service?: string;
   log_level?: string;
+  errorCount?: number;
+  avgResponseTime?: number;
+  uniqueTemplates?: number;
 }
 
 export interface DatasetInfo {
@@ -78,6 +111,49 @@ export interface DatasetAnalysisResult {
   paths: string[];
   count: number;
   anomalies: number;
+}
+
+export function apiLogToLogEntry(api: ApiLogEntry, i = 0): LogEntry {
+  const level = (api.log_level?.toUpperCase() || 'INFO') as LogEntry['level'];
+  const validLevels: LogEntry['level'][] = ['INFO', 'WARN', 'ERROR', 'DEBUG'];
+  const lvl = validLevels.includes(level) ? level : 'INFO';
+  return {
+    id: api.id ?? `api-${i}`,
+    seq: api.seq,
+    timestamp: api.timestamp ?? '',
+    level: lvl,
+    raw: api.message ?? api.raw ?? '',
+    template: api.template ?? api.message ?? '',
+    params: api.params ?? [],
+    component: api.service ?? api.component ?? 'System',
+    prediction:
+      api.prediction === 'Anomaly' || api.prediction === 'Normal'
+        ? api.prediction
+        : undefined,
+    confidence: api.confidence,
+    source: api.source,
+    detection_reason: api.detection_reason,
+    rule_triggered: api.rule_triggered,
+  };
+}
+
+export function getStreamLogsUrl(options?: {
+  minLevel?: string;
+  onlyAnomalies?: boolean;
+  lastEventId?: number | null;
+}): string {
+  const params = new URLSearchParams();
+  if (options?.minLevel && options.minLevel !== 'ALL') {
+    params.set('min_level', options.minLevel);
+  }
+  if (options?.onlyAnomalies) {
+    params.set('only_anomalies', 'true');
+  }
+  if (options?.lastEventId != null && Number.isFinite(options.lastEventId)) {
+    params.set('last_event_id', String(options.lastEventId));
+  }
+  const qs = params.toString();
+  return `${API_BASE}/stream/logs${qs ? `?${qs}` : ''}`;
 }
 
 async function handleResponse<T>(res: Response): Promise<T> {
@@ -117,14 +193,31 @@ export async function fetchFeatures(): Promise<{ features: FeatureVector[] }> {
   return handleResponse(res);
 }
 
-export async function ingestLogs(content: string): Promise<{ count: number; anomalies: number }> {
-  const res = await fetch(`${API_BASE}/ingest`, {
+export async function ingestLogs(
+  content: string,
+  replace = false,
+): Promise<{ count: number; anomalies: number }> {
+  const url = replace ? `${API_BASE}/ingest?replace=true` : `${API_BASE}/ingest`;
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content }),
   });
-  const data = await handleResponse<{ count: number; anomalies: number }>(res);
-  return data;
+  return handleResponse<{ count: number; anomalies: number }>(res);
+}
+
+export async function postStreamLines(lines: string[]): Promise<StreamIngestResponse> {
+  const res = await fetch(`${API_BASE}/stream/ingest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lines }),
+  });
+  return handleResponse(res);
+}
+
+export async function fetchStreamStatus(): Promise<StreamServerStatus> {
+  const res = await fetch(`${API_BASE}/stream/status`);
+  return handleResponse(res);
 }
 
 /** Check if backend is reachable */
@@ -144,8 +237,8 @@ export async function fetchDatasets(): Promise<DatasetInventory> {
 
 export async function splitDatasets(testRatio = 0.2): Promise<DatasetInventory> {
   const res = await fetch(`${API_BASE}/datasets/split`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ test_ratio: testRatio, random_state: 42 }),
   });
   await handleResponse(res);
@@ -153,19 +246,19 @@ export async function splitDatasets(testRatio = 0.2): Promise<DatasetInventory> 
 }
 
 export async function evaluateDatasets(): Promise<DatasetEvaluation> {
-  const res = await fetch(`${API_BASE}/datasets/evaluate`, { method: "POST" });
+  const res = await fetch(`${API_BASE}/datasets/evaluate`, { method: 'POST' });
   return handleResponse(res);
 }
 
 export async function trainOnSplit(): Promise<{ train_records: number }> {
-  const res = await fetch(`${API_BASE}/datasets/train`, { method: "POST" });
+  const res = await fetch(`${API_BASE}/datasets/train`, { method: 'POST' });
   return handleResponse(res);
 }
 
 export async function analyzeDatasets(paths: string[]): Promise<DatasetAnalysisResult> {
   const res = await fetch(`${API_BASE}/datasets/analyze`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paths }),
   });
   return handleResponse(res);

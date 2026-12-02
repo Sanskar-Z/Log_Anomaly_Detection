@@ -24,7 +24,7 @@ class ParsedLog:
 
 
 APACHE_NGINX_RE = re.compile(
-    r'^(\S+ \S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}) (\d+|-)?'
+    r'^(?:\S+\s+)?(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}) (\d+|-)?'
 )
 JSON_TIMESTAMP_RE = re.compile(
     r'\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?'
@@ -139,14 +139,14 @@ def parse_apache_nginx(line: str) -> ParsedLog | None:
     m = APACHE_NGINX_RE.match(line)
     if not m:
         return None
-    _, remote_ip, _, timestamp, request, status, _ = m.groups()
+    remote_ip, _, user_id, timestamp, request, status, _ = m.groups()
     return ParsedLog(
         timestamp=timestamp,
         service='WebServer',
-        log_level='INFO' if status and status.startswith('2') else 'ERROR',
+        log_level='INFO' if status and status.startswith(('2', '3')) else 'ERROR',
         message=request or line,
         ip_address=remote_ip if remote_ip != '-' else None,
-        user_id=None,
+        user_id=user_id if user_id and user_id != '-' else None,
         status_code=status,
         raw=line,
         log_type='apache_nginx'
@@ -289,9 +289,18 @@ def parse_line(line: str) -> ParsedLog | None:
     return parse_plain(line)
 
 
-def parse_logs(content: str) -> list[dict[str, Any]]:
+def parse_line_dict(line: str, seq: int) -> dict[str, Any] | None:
+    parsed = parse_line(line)
+    if not parsed:
+        return None
+    d = parsed.to_dict()
+    d['id'] = f'live-{seq}'
+    return d
+
+
+def parse_logs(content: str, allow_file: bool = False) -> list[dict[str, Any]]:
     lines = []
-    if '\n' not in content and len(content) < 260:
+    if allow_file and '\n' not in content and len(content) < 260:
         try:
             with open(content, 'r', encoding='utf-8', errors='ignore') as f:
                 lines = f.readlines()

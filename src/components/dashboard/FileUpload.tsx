@@ -23,6 +23,15 @@ type HistoryEntry = {
 
 const HISTORY_KEY = 'log_anomaly_upload_history_v1';
 
+const PIPELINE_STAGES = [
+  'Validating file...',
+  'Parsing log entries...',
+  'Extracting templates...',
+  'Computing feature vectors...',
+  'Running anomaly detection...',
+  'Generating hybrid decisions...',
+];
+
 export function FileUpload({ onPipelineComplete, onClearSystem, onBackendIngest }: FileUploadProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -45,19 +54,12 @@ export function FileUpload({ onPipelineComplete, onClearSystem, onBackendIngest 
   };
 
   const saveHistory = (items: HistoryEntry[]) => {
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(items)); } catch {}
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(items)); } catch { /* ignore */ }
   };
 
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
 
-  const stages = [
-    'Validating file...',
-    'Parsing log entries...',
-    'Extracting templates...',
-    'Computing feature vectors...',
-    'Running anomaly detection...',
-    'Generating hybrid decisions...',
-  ];
+  const stages = PIPELINE_STAGES;
 
   const processFile = useCallback(async (file: File) => {
     setError(null);
@@ -120,7 +122,7 @@ export function FileUpload({ onPipelineComplete, onClearSystem, onBackendIngest 
         const next = [entry, ...loadHistory()];
         setHistory(next);
         saveHistory(next);
-      } catch {}
+      } catch { /* ignore */ }
     } catch (err) {
       setError('Failed to process log file. Please check format.');
     } finally {
@@ -172,7 +174,7 @@ export function FileUpload({ onPipelineComplete, onClearSystem, onBackendIngest 
       if (found) removeHistory(found.id);
     }
     reset();
-    onClearSystem && onClearSystem();
+    if (onClearSystem) onClearSystem();
   };
 
   return (
@@ -304,7 +306,7 @@ export function FileUpload({ onPipelineComplete, onClearSystem, onBackendIngest 
               Remove & Clear
             </button>
             <button
-              onClick={() => { reset(); onClearSystem && onClearSystem(); }}
+              onClick={() => { reset(); if (onClearSystem) onClearSystem(); }}
               className="text-xs px-3 py-1.5 rounded-md bg-secondary text-muted-foreground hover:text-foreground ml-2"
             >
               Clear System Detections
