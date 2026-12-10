@@ -105,6 +105,49 @@ python backend/tools/simulate_stream.py --rate 50
 python backend/tools/simulate_stream.py --rate 25 --file /path/to/watched/live.log
 ```
 
+### 5. Docker Live-Log Demo
+
+Run a small HTTP service in Docker that emits healthy events and periodic database
+connection errors to a shared log file. The API tails that file, scores each new
+line, and streams detections to the dashboard.
+
+1. Start the backend with the demo log directory allowlisted:
+
+   ```bash
+   mkdir -p demo/logs
+   LOG_WATCH_DIR="$PWD/demo/logs" python3 -m uvicorn backend.api.server:app --host 127.0.0.1 --port 8000
+   ```
+
+2. Start the frontend in another terminal:
+
+   ```bash
+   pnpm dev
+   ```
+
+3. Start the demo workload:
+
+   ```bash
+   docker compose -f demo/compose.yaml up --build -d
+   ```
+
+4. Tell the backend to tail the mounted log file:
+
+   ```bash
+   curl -X POST http://localhost:8000/stream/sources \
+     -H 'Content-Type: application/json' \
+     -d '{"path":"demo-app.log"}'
+   ```
+
+5. Open the **Live Stream** tab. Healthy events arrive every two seconds and a
+   database connection error is generated periodically. Trigger one immediately
+   with `curl -i http://localhost:8088/trigger-error`; it returns HTTP 500 and
+   should appear as an anomaly detected by the database-failure rule. The
+   service's health endpoint is `http://localhost:8088/health`.
+
+The container writes to `demo/logs/demo-app.log` through a bind mount, so no
+Docker socket access or privileged container is needed. Stop the workload with
+`docker compose -f demo/compose.yaml down`.
+
 ---
 
 ## API Endpoints

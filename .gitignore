@@ -11,6 +11,7 @@ dist
 dist-ssr
 *.local
 datasets/test/
+demo/logs/*.log
 
 # Python environments and generated files
 .venv/
